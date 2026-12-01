@@ -91,8 +91,8 @@ np.savetxt("ER_LBD_pcca_contacts_filtered.csv", lower, delimiter=",")
 
 
 
-# extract contacts occupied >= 0.9 of the time
-filtered_lower = np.where(lower >= 0.9, lower, 0)
+# extract contacts occupied >= 0.95 of the time
+filtered_lower = np.where(lower >= 0.95, lower, 0)
 np.savetxt("ER_LBD_pcca_contacts_filtered_conserved.csv", filtered_lower, delimiter=",")
 
 
