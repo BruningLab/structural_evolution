@@ -1,8 +1,6 @@
 """
 Network analysis of sequence space
 
-Author: Daniel P. McDougal
-
 This code takes as an input an alignment of amino acid sequences in fasta format. There is the option to create
 three graphs:
     - a mininum spanning tree
@@ -16,377 +14,311 @@ input alignment of non-redundant sequences.
 """
 
 
-
-import numpy as np
-import pandas as pd
-from Bio import AlignIO
-import networkx as nx
-import seaborn as sns
-import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
-from tqdm import tqdm
 import json
-import re
 from collections import Counter
 
+import matplotlib.pyplot as plt
+import networkx as nx
+import numpy as np
+import pandas as pd
+import seaborn as sns
+from Bio import AlignIO
+from tqdm import tqdm
 
 
-#Process the alignment
+
+# Load alignments (for each region after filtering)
+
+# non-redundant = reduced to non-redundant sequences
+# full_alignment = all sequences
+
+# LBP: 64 genotypes, 1084 sequences
+# AF2: 105 genotypes, 1083 sequences
+# AN: 188 genotypes, 1077 sequences
+# DI: 444 genotypes, 1071 sequences
+
 alignment = AlignIO.read("non-redundant_alignment.fasta", "fasta")
-seq_ids = [seq.id for seq in alignment]
-sequence_list = []
-
-for record in alignment:    
-    sequence_list.append(str(record.seq.upper()))
-
-amino_acids = "ACDEFGHIKLMNPQRSTVWY-"
-aa_to_index = {aa: i for i, aa in enumerate(amino_acids)}    
-
 large_aln = AlignIO.read("full_alignment.fasta", "fasta")
 
-
-
-# count the number of times a sequence (genotype) is observed in the full alignment
-def count_sequence_occurrences(alignment1, alignment2):
-
-    sequence_counts = Counter()  
-    for record1 in alignment1:  
-        sequence1 = str(record1.seq)        
-        for record2 in alignment2:            
-            sequence2 = str(record2.seq)                        
-            if sequence1 in sequence2:                
-                sequence_counts[sequence1] += 1
-
-    return sequence_counts
-
-sequence_counts = count_sequence_occurrences(alignment, large_aln)
-
-for sequence, count in sequence_counts.items():    
-    print(f"Sequence '{sequence}' appears {count} times in the second alignment within the first alignment.")
+seq_ids = [rec.id for rec in alignment]
+sequence_list = [str(rec.seq).upper() for rec in alignment]
+large_seqs = [str(rec.seq).upper() for rec in large_aln]
 
 
 
-# calculate the Hamming distance matrix (genetic distance) between each sequence
-hamming_dist_matrix = np.zeros((len(alignment), len(alignment)))
+# Count how often each sequence (genotype) occurs in the full alignment
 
-for i, record1 in enumerate(alignment):    
-    for j, record2 in enumerate(alignment):        
-        if i == j:            
-            continue        
-        hamming_dist = sum(a != b for a, b in zip(record1.seq.upper(), record2.seq.upper()))       
-        hamming_dist_matrix[i][j] = hamming_dist 
-        
-ham_mat = pd.DataFrame(hamming_dist_matrix, columns=seq_ids, index=seq_ids)       
-        
-        
+def count_sequence_occurrences(alignment, large_seqs):
+    counts = {}
+    for rec in alignment:
+        s = str(rec.seq).upper()
+        counts[rec.id] = sum(s in s2 for s2 in large_seqs)
+    return counts
 
-# create a fully-connected graph        
-g = nx.Graph()
+count_by_id = count_sequence_occurrences(alignment, large_seqs)
 
-labels = ham_mat.index.to_list()
-counts_list = list(sequence_counts.values())
-label_value_dict = dict(zip(labels, counts_list))
-patterns = ["ER_alpha", "ER_beta", "ER_gamma", "amER", "pER", "wER"] #can be replaced with any string in header
-
-
-for i in range(len(ham_mat)):    
-    label = ham_mat.index[i]    
-    substring = next((pattern for pattern in patterns if re.search(pattern, label)), "other")  
-    count_value = label_value_dict.get(label, 0)    
-    g.add_node(i, substring=substring, count=count_value, )
-
-for node in g.nodes():
-    index = node    
-    sequence = str(alignment[index].seq)    
-    g.nodes[node]["sequence"] = sequence
-
-
-for i in range(len(ham_mat)):
-  for j in range(len(ham_mat)):
-    if i != j:
-      g.add_edge(i, j, weight=ham_mat.iloc[i, j])
+for seq_id, count in count_by_id.items():
+    print(f"{seq_id}: {count} occurrences in the full alignment")
 
 
 
-# create a dictionary to store alignment information
-alignment_dict = {}
+# Calculate Hamming distance matrix
 
-for seq in alignment:
-    alignment_dict[seq.id] = {"seq": str(seq.seq), "description": seq.description}
-
-   
-
-# function to calculate pairwise shortest paths in the fully-connected graph using Dijkstra's algorithm
-def shortest_paths_(start, end, alignment_dict):
-
-    try:
-        path = nx.dijkstra_path(g, start, end, weight="weight") 
-        
-    except nx.NetworkXNoPath:
-        print("No path found between nodes", start, "and", end)        
-        return None
-    
-    node_seqs = [alignment_dict[node]['seq'] for node in path]    
-    path_length = nx.dijkstra_path_length(g, start, end, weight="weight") #uses the Hamming distance
-    
-    return path, path_length, node_seqs
+seqs = np.array([list(s) for s in sequence_list])
+hamming_dist_matrix = (seqs[:, None, :] != seqs[None, :, :]).sum(axis=2)
+ham_mat = pd.DataFrame(hamming_dist_matrix, index=seq_ids, columns=seq_ids)
 
 
 
-# create a dictionary to story shortest path information
-shortest_paths = {}
+# Helper function to build a graph with sequence IDs as nodes
 
-for i in tqdm(range(len(seq_ids))):
-    
-    for j in range(i+1, len(seq_ids)):
-        
-        start = seq_ids[i]
-        end = seq_ids[j]
-        path, path_length, node_seqs = shortest_paths_(start, end, alignment_dict=alignment_dict)
-        shortest_paths.setdefault(start, {})[end] = {"path": path, "length": path_length, "node_seqs": node_seqs}
-
-
-
-# extract the path lengths for all pairs
-all_path_lengths = []
-
-for start, end_dict in shortest_paths.items():
-    for end, path_info in end_dict.items():
-        path_length = path_info["length"]
-        all_path_lengths.append(path_length)
-        
-
-# save all the information to a json file and also graph
-with open("shortest_paths.json", "w") as f:
-    json.dump(shortest_paths, f)
-nx.write_graphml(g,"connected_graph.graphml") 
-
-   
-
-#plot the distribution of path lengths    
-sns.set(rc={'figure.figsize':(3,3)})
-sns.set(rc={"figure.dpi":1200, 'savefig.dpi':1200})
-sns.set_style(style="ticks")
-sns.set_context("paper", font_scale=1.3)
-
-
-ax = plt.hist(all_path_lengths, bins=15, color="tab:gray")
-plt.grid(axis="y")
-plt.ylabel("Count")
-plt.xlabel("Shortest path length")
-sns.despine()    
+def build_graph(max_dist=None):
+    """Fully connected if max_dist is None, otherwise only edges with d <= max_dist.
+    Each edge stores Hamming distance as 'weight' and 1/(1+d) as 'similarity'."""
+    graph = nx.Graph()
+    for rec in alignment:
+        graph.add_node(rec.id,
+                       count=int(count_by_id.get(rec.id, 0)),
+                       sequence=str(rec.seq))
+    for i, a in enumerate(seq_ids):
+        for j in range(i + 1, len(seq_ids)):
+            d = int(ham_mat.iat[i, j])
+            if max_dist is None or d <= max_dist:
+                graph.add_edge(a, seq_ids[j], weight=d, similarity=1.0 / (1.0 + d))
+    return graph
 
 
 
-# create a minimum spanning tree (MST) from the fully connected graph
-mst = nx.minimum_spanning_tree(g, weight="weight", algorithm="prim")
+def add_louvain_communities(graph, seed=42):
+    # Louvain treats edge weight as connection strength, so use similarity,
+    # instead of Hamming distance (which would group the most dissimilar sequences)
+    partitions = nx.community.louvain_communities(graph, weight="similarity", seed=seed)
+    for community_label, nodes in enumerate(partitions):
+        for node in nodes:
+            graph.nodes[node]["community"] = community_label
+    return partitions
 
 
 
 def total_edge_weight(graph):
-  return sum(edge[2]["weight"] for edge in graph.edges(data=True))
+    return sum(d["weight"] for _, _, d in graph.edges(data=True))
 
 
+
+# Fully connected graph and pairwise shortest paths
+
+g = build_graph()
+
+alignment_dict = {rec.id: {"seq": str(rec.seq), "description": rec.description}
+                  for rec in alignment}
+
+
+def shortest_paths_(start, end):
+    try:
+        length, path = nx.single_source_dijkstra(g, start, end, weight="weight")
+    except nx.NetworkXNoPath:
+        print("No path found between nodes", start, "and", end)
+        return None
+    return path, length, [alignment_dict[n]["seq"] for n in path]
+
+
+shortest_paths = {}
+for i in tqdm(range(len(seq_ids))):
+    for j in range(i + 1, len(seq_ids)):
+        res = shortest_paths_(seq_ids[i], seq_ids[j])
+        if res is None:
+            continue
+        path, length, node_seqs = res
+        shortest_paths.setdefault(seq_ids[i], {})[seq_ids[j]] = {
+            "path": path, "length": length, "node_seqs": node_seqs}
+
+all_path_lengths = [v["length"] for d in shortest_paths.values() for v in d.values()]
+
+with open("shortest_paths.json", "w") as f:
+    json.dump(shortest_paths, f)
+nx.write_graphml(g, "connected_graph.graphml")
+
+
+
+# Plot distribution of shortest path lengths
+
+sns.set(rc={"figure.figsize": (3, 3), "figure.dpi": 1200, "savefig.dpi": 1200})
+sns.set_style(style="ticks")
+sns.set_context("paper", font_scale=1.3)
+
+fig, ax = plt.subplots()
+ax.hist(all_path_lengths, bins=15, color="tab:gray")
+ax.grid(axis="y")
+ax.set_ylabel("Count")
+ax.set_xlabel("Shortest path length")
+sns.despine()
+fig.savefig("shortest_path_lengths.png", bbox_inches="tight")
+plt.show()
+
+
+
+# Minimum spanning tree (MST) + Louvain communities
+
+mst = nx.minimum_spanning_tree(g, weight="weight", algorithm="prim")
 
 original_weight = total_edge_weight(g)
 mst_weight = total_edge_weight(mst)
+print(f"\nTotal edge weight: full graph = {original_weight}, MST = {mst_weight}")
+
+mst_partitions = add_louvain_communities(mst)
+print(f"MST: {len(mst_partitions)} communities")
+
+nx.write_graphml(mst, "MST_network.graphml")
 
 
 
-# do community analysis with Louvain clustering algorithm
-partitions = nx.community.louvain_communities(mst, seed=42)
-for community_label, nodes in enumerate(partitions):
-    for node in nodes:
-        mst.nodes[node]["community"] = community_label
+# Threshold network: edges only between sequences within k substitutions
 
-nx.write_graphml(mst,"MST_network.graphml")
+k = 1
 
+graph = build_graph(max_dist=k)
 
+for node, attributes in graph.nodes(data=True):
+    print(f"{node}: count={attributes['count']}")
 
-# create a graph where nodes are connected by an edge if the Hamming distance between them = 1
-labels = ham_mat.index.to_list()
-counts_list = list(sequence_counts.values())
-label_value_dict = dict(zip(labels, counts_list))
-graph = nx.Graph()
-patterns = ["ER_alpha", "ER_beta", "ER_gamma", "amER", "pER", "wER"] #can be replaced with any string in header
+print(f"\nThreshold k={k}: {graph.number_of_edges()} edges, "
+      f"{nx.number_connected_components(graph)} connected components, "
+      f"{nx.number_of_isolates(graph)} isolated sequences")
 
-
-for i in range(len(ham_mat)):    
-    label = ham_mat.index[i]    
-    substring = next((pattern for pattern in patterns if re.search(pattern, label)), "other")  
-    count_value = label_value_dict.get(label, 0)    
-    graph.add_node(i, substring=substring, count=count_value, )
-
-    for j in range(i + 1, len(ham_mat)):        
-        if ham_mat.iloc[i, j] <= 1:            
-            graph.add_edge(i, j)
+partitions_ = add_louvain_communities(graph)
+community_sizes = Counter(graph.nodes[n]["community"] for n in graph.nodes)
+print(f"{len(partitions_)} communities; sizes: {sorted(community_sizes.values(), reverse=True)}")
 
 
 
-for node in graph.nodes():
-    index = node    
-    sequence = str(alignment[index].seq)    
-    graph.nodes[node]["sequence"] = sequence
+# Save stuff
 
+nx.write_graphml(graph, "_.graphml")
+ham_mat.to_csv("_hamming_dist_matrix.csv")
 
-
-for i in range(len(ham_mat)):
-    node = i
-    attributes = graph.nodes[node]
-    print(f"Node {node}: {attributes}")
-
-
-
-partitions_ = nx.community.louvain_communities(graph, seed=42)
-for community_label, nodes in enumerate(partitions_):
-    for node in nodes:
-        graph.nodes[node]["community"] = community_label
-
-
-
-""" save stuff """
-
-nx.write_graphml(graph,"_.graphml")
-ham_mat.to_csv("_hamming_dist_matrix.csv") 
-
-counts_seqs = [sequence_list, counts_list]
-count_df = pd.DataFrame(sequence_list, index=ham_mat.index, columns=["Seq"])
-count_df["Count"] = counts_list
+count_df = pd.DataFrame({"Seq": sequence_list,
+                         "Count": [count_by_id[s] for s in seq_ids]},
+                        index=seq_ids)
 count_df.to_csv("_seqs_count.csv")
 
 
 
-# calculate the fraction of nodes reached from a source node for each mutational step
-fractions_reached_all_nodes = []
 
-for col_idx in range(ham_mat.shape[1]):
-    distances = np.array(ham_mat.iloc[:, col_idx])
-    fractions_reached = []
+# Fraction of sequences reached from each source within n mutational steps
 
-    max_ = int(distances.max() + 1)
-    
-    for step in range(max_ + 1):  # Start from step 0
-        count = np.sum(distances <= step)
-        fraction_reached = count / len(distances)
-        fractions_reached.append(fraction_reached)
+# Use one global step range so every node's curve has the same length
+# (per-node maxima gave ragged columns padded with NaN).
 
-    fractions_reached_all_nodes.append(fractions_reached)
+max_step = int(hamming_dist_matrix.max())
+steps = np.arange(max_step + 1)
 
+# fractions[step, node] = fraction of sequences within `step` of `node`
+fractions = (hamming_dist_matrix[:, :, None] <= steps).mean(axis=0).T
 
-
-fractions_df = pd.DataFrame(fractions_reached_all_nodes).T
-fractions_df.columns = [f'Node_{i+1}' for i in range(ham_mat.shape[1])]
-fractions_df.to_csv("")
+fractions_df = pd.DataFrame(fractions, index=steps, columns=seq_ids)
+fractions_df.index.name = "Steps"
+fractions_df.to_csv("fractions_reached.csv")
 
 
 
-sns.set(rc={'figure.figsize':(3,3)})
-sns.set(rc={"figure.dpi":1200, 'savefig.dpi':1200})
+# Plot fraction reached vs. steps
+
+sns.set(rc={"figure.figsize": (3, 3), "figure.dpi": 1200, "savefig.dpi": 1200})
 sns.set_style(style="ticks")
 sns.set_context("paper", font_scale=1.4)
 
-
-
-grey_palette = ["tab:grey"] * fractions_df.shape[1]
-ax = sns.lineplot(fractions_df, legend=False, dashes=False, alpha=0.33, palette=grey_palette, lw=0.66)
-ax = sns.lineplot(fractions_df.mean(axis=1), lw=2.25)
-#adjust accordingly
-#plt.xticks(ticks=[0,5,10,15,20])
-plt.ylabel("Fraction reached")
-plt.xlabel("Steps")
-
-
-
-# calculate sequence constraint and AUCs for each functional region
-
-#calculate LBP cumulative fraction and new tick coords
-LBP = pd.read_csv("ER_LBD_LBP_seqs_count.csv", index_col=[0])
-lbp = np.array(LBP["Count"])
-lbp_cumm_frac = [sum(lbp[:i+1]) for i in range(len(lbp))]
-lbp_cumm_percent = [fraction / lbp_cumm_frac[-1] for fraction in lbp_cumm_frac]
-lbp_cumm_percent.insert(0, 0)
-lbp_ticks = np.arange(1,59)
-lbp_transformed = (lbp_ticks - 1)/(58-1)
-lbp_transformed = np.append(lbp_transformed, 1)
-
-#calculate AF2 cumulative fraction and new tick coords
-AF2 = pd.read_csv("ER_LBD_AF2_seqs_count.csv", index_col=[0])
-af2 = np.array(AF2["Count"])
-af2_cumm_frac = [sum(af2[:i+1]) for i in range(len(af2))]
-af2_cumm_percent = [fraction / af2_cumm_frac[-1] for fraction in af2_cumm_frac]
-af2_cumm_percent.insert(0, 0)
-af2_ticks = np.arange(1,95)
-af2_transformed = (af2_ticks - 1)/(94-1)
-af2_transformed = np.append(af2_transformed, 1)
-
-#calculate AN cumulative fraction and new tick coords
-AN = pd.read_csv("ER_LBD_allosteric_network_seqs_count.csv", index_col=[0])
-an = np.array(AN["Count"])
-an_cumm_frac = [sum(an[:i+1]) for i in range(len(an))]
-an_cumm_percent = [fraction / an_cumm_frac[-1] for fraction in an_cumm_frac]
-an_cumm_percent.insert(0, 0)
-an_ticks = np.arange(1,164)
-an_transformed = (an_ticks - 1)/(163-1)
-an_transformed = np.append(an_transformed, 1)
-
-#calculate DI cumulative fraction and new tick coords
-DI = pd.read_csv("ER_LBD_dimer_interface_seqs_count.csv", index_col=[0])
-di = np.array(DI["Count"])
-di_cumm_frac = [sum(di[:i+1]) for i in range(len(di))]
-di_cumm_percent = [fraction / di_cumm_frac[-1] for fraction in di_cumm_frac]
-di_cumm_percent.insert(0, 0)
-di_ticks = np.arange(1,343)
-di_transformed = (di_ticks - 1)/(342-1)
-di_transformed = np.append(di_transformed, 1)
-
-#calculate FN cumulative fraction and new tick coords
-FN = pd.read_csv("ER_LBD_folding_network_seqs_count.csv", index_col=[0])
-fn = np.array(FN["Count"])
-fn_cumm_frac = [sum(fn[:i+1]) for i in range(len(fn))]
-fn_cumm_percent = [fraction / fn_cumm_frac[-1] for fraction in fn_cumm_frac]
-fn_cumm_percent.insert(0, 0)
-fn_ticks = np.arange(1,321)
-fn_transformed = (fn_ticks - 1)/(320-1)
-fn_transformed = np.append(fn_transformed, 1)
+fig, ax = plt.subplots()
+ax.plot(fractions_df.index, fractions_df.values, color="tab:grey", alpha=0.33, lw=0.66)
+ax.plot(fractions_df.index, fractions_df.mean(axis=1), lw=2.25)
+# adjust accordingly
+# ax.set_xticks([0, 5, 10, 15, 20])
+ax.set_ylabel("Fraction reached")
+ax.set_xlabel("Steps")
+sns.despine()
+fig.savefig("fractions_reached.png", bbox_inches="tight")
+plt.show()
 
 
 
-# calculate AUCs
+
+""" Calculate sequence constraint and AUCs for each functional region """
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
 from sklearn import metrics
 
-lbp_AUC = metrics.auc(lbp_transformed, lbp_cumm_percent)
-af2_AUC = metrics.auc(af2_transformed, af2_cumm_percent)
-an_AUC = metrics.auc(an_transformed, an_cumm_percent)
-di_AUC = metrics.auc(di_transformed, di_cumm_percent)
-fn_AUC = metrics.auc(fn_transformed, fn_cumm_percent)
+
+# Sequence constraint per functional region
+# Genotypes ranked from most to least common,
+# x = fraction of genotypes, y = cumulative fraction of the population.
+# AUC = 0.5 means every genotype is equally common (no concentration);
+# AUC -> 1 means the population is concentrated in a few genotypes.
+
+regions = {
+    "LBP": "ER_LBD_LBP_seqs_count.csv",
+    "AF2": "ER_LBD_AF2_seqs_count.csv",
+    "AN":  "ER_LBD_allosteric_network_seqs_count.csv",
+    "DI":  "ER_LBD_dimer_interface_seqs_count.csv",
+}
+linestyles = {"LBP": "-", "AF2": "--", "AN": "-", "DI": "--"}
 
 
 
-sns.set(rc={'figure.figsize':(3,3)}) #same dimensions as JSD plot
-sns.set(rc={"figure.dpi":1200, 'savefig.dpi':1200})
+def cumulative_curve(counts):
+    counts = np.sort(np.asarray(counts, dtype=float))[::-1]  # most common first
+    n = len(counts)
+    x = np.arange(n + 1) / n                                  # 0, 1/n, ..., 1
+    y = np.concatenate([[0.0], np.cumsum(counts) / counts.sum()])
+    return x, y
+
+
+
+curves, aucs = {}, {}
+
+for name, path in regions.items():
+    counts = pd.read_csv(path, index_col=0)["Count"].to_numpy()
+    x, y = cumulative_curve(counts)
+    curves[name] = (x, y)
+    aucs[name] = metrics.auc(x, y)
+    print(f"{name}: {len(counts)} genotypes, {int(counts.sum())} sequences, "
+          f"AUC = {aucs[name]:.3f}, Gini = {2 * aucs[name] - 1:.3f}")
+
+
+### output results
+# LBP: 64 genotypes, 1084 sequences, AUC = 0.932, Gini = 0.863
+# AF2: 105 genotypes, 1083 sequences, AUC = 0.895, Gini = 0.790
+# AN: 188 genotypes, 1077 sequences, AUC = 0.874, Gini = 0.747
+# DI: 444 genotypes, 1071 sequences, AUC = 0.760, Gini = 0.521
+
+
+
+# Plot the curves
+
+sns.set(rc={"figure.figsize": (3, 3), "figure.dpi": 1200, "savefig.dpi": 1200})
 sns.set_style(style="ticks")
 sns.set_context("paper", font_scale=1.4)
 
+fig, ax = plt.subplots()
+for name, (x, y) in curves.items():
+    ax.plot(x, y, lw=2, ls=linestyles[name], label=name)
+ax.plot([0, 1], [0, 1], ls="--", color="black", lw=1)
+
+ticks = [0, 0.25, 0.5, 0.75, 1]
+ticklabels = ["0", "0.25", "0.5", "0.75", "1"]
+ax.set_xticks(ticks, labels=ticklabels)
+ax.set_yticks(ticks, labels=ticklabels)
+ax.set_xlabel("Fraction of genotypes", fontsize=12)
+ax.set_ylabel("Fraction of population", fontsize=12)
+
+ax.legend(frameon=False, loc="upper left", bbox_to_anchor=(1.04, 1),
+          borderaxespad=0, fontsize=14)
+sns.despine()
+fig.savefig("region_constraint_curves.png", bbox_inches="tight")
+plt.show()
 
 
-plt.plot(lbp_transformed, lbp_cumm_percent, lw=2, ls="-")
-plt.plot(af2_transformed, af2_cumm_percent, lw=2, ls="--")
-plt.plot(an_transformed, an_cumm_percent, lw=2, ls="-")
-plt.plot(di_transformed, di_cumm_percent, lw=2, ls="--")
-plt.plot(fn_transformed, fn_cumm_percent, lw=2, ls="-")
-plt.plot([0,1], [0,1], ls="--", color="black")
 
-plt.xlabel("Fraction of genotypes", fontsize=12)
-plt.ylabel("Fraction of population", fontsize=12)
-plt.xticks(ticks=[0,0.25,0.5,0.75,1], labels=["0", "0.25", "0.5", "0.75", "1"])
-plt.yticks(ticks=[0,0.25,0.5,0.75,1], labels=["0", "0.25", "0.5", "0.75", "1"])
-#plt.grid(True)
 
-patch1 = mpatches.Patch(color="tab:blue", label="LBP")
-patch2 = mpatches.Patch(color="tab:orange", label="AF2")
-patch3 = mpatches.Patch(color="tab:green", label="AN")
-patch4 = mpatches.Patch(color="tab:red", label="DI")
-patch5 = mpatches.Patch(color="tab:purple", label="FN")
 
-plt.legend(handles=[patch1, patch2, patch3, patch4, patch5], frameon=False, loc="best",
-           bbox_to_anchor=(1.04, 1), borderaxespad=0, fontsize=14)
